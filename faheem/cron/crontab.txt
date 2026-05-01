@@ -1,0 +1,96 @@
+# Faheem v2 — Cron Schedule
+# Timezone: Africa/Algiers (UTC+1, no DST)
+# Runs inside the OpenClaw container or via host crontab calling OpenClaw CLI/HTTP gateway.
+#
+# Format: minute hour day-of-month month day-of-week command
+# Set TZ in container env: TZ=Africa/Algiers
+
+# ============================================================
+# DAILY HEARTBEATS
+# ============================================================
+
+# 00:01 — Create today's QMD daily note from template
+1 0 * * * /usr/local/bin/faheem-cli skill journal create-today
+
+# 08:00 — Morning brief to Telegram
+0 8 * * * /usr/local/bin/faheem-cli skill daily-brief send
+
+# 12:30 — Lunch hydration nudge (gentle)
+30 12 * * * /usr/local/bin/faheem-cli skill accountability-nag check hydration
+
+# 15:00 — Mid-afternoon Ameen pipeline pulse (only fires if 0 outreach today)
+0 15 * * * /usr/local/bin/faheem-cli skill accountability-nag check ameen-silence
+
+# 18:00 — Pre-evening hydration / movement check
+0 18 * * * /usr/local/bin/faheem-cli skill accountability-nag check hydration-evening
+
+# 21:00 — Evening review prompt
+0 21 * * * /usr/local/bin/faheem-cli skill evening-review send
+
+# ============================================================
+# WEEKLY
+# ============================================================
+
+# Friday 10:00 — Research-hunter drop (before Friday review)
+0 10 * * 5 /usr/local/bin/faheem-cli skill research-hunter weekly
+
+# Friday 11:00 — Friday weekly review
+0 11 * * 5 /usr/local/bin/faheem-cli skill friday-review send
+
+# Sunday 23:30 — Pre-week briefing (lightweight, optional — depends on Sam's preference)
+# 30 23 * * 0 /usr/local/bin/faheem-cli skill daily-brief sunday-preview
+
+# ============================================================
+# MONTHLY
+# ============================================================
+
+# Last day of month 23:30 — Roll up the month's journal into rolling-summary
+30 23 28-31 * * /usr/local/bin/faheem-cli skill journal monthly-rollup-if-last-day
+
+# ============================================================
+# ACCOUNTABILITY CHECKS (run every 4h, fire only if criteria met)
+# ============================================================
+
+# Every 4h: scan for stale leads, missed gym, missed reviews, commitment slips
+0 */4 * * * /usr/local/bin/faheem-cli skill accountability-nag scan-and-fire
+
+# ============================================================
+# MAINTENANCE
+# ============================================================
+
+# 03:00 nightly — backup state.db to /backups/state-YYYY-MM-DD.db
+0 3 * * * cp ~/.faheem/state.db ~/.faheem/backups/state-$(date +\%Y-\%m-\%d).db
+
+# 03:30 nightly — prune backups older than 30 days
+30 3 * * * find ~/.faheem/backups -name "state-*.db" -mtime +30 -delete
+
+# 04:00 weekly Sunday — git commit the journal vault and push to private repo
+0 4 * * 0 cd ~/.faheem && git add journals/ MEMORY.md && git commit -m "weekly snapshot $(date +\%F)" && git push origin main
+
+# ============================================================
+# NOTES ON IMPLEMENTATION
+# ============================================================
+#
+# `faheem-cli` is a thin wrapper around OpenClaw's HTTP API or skill execution.
+# Recommended implementation: bash script that POSTs to OpenClaw's gateway with
+# the skill name + sub-command, authenticated via OPENCLAW_GATEWAY_TOKEN.
+#
+# Example faheem-cli implementation (~/bin/faheem-cli):
+#
+#   #!/usr/bin/env bash
+#   set -euo pipefail
+#   COMMAND="$1"; shift
+#   case "$COMMAND" in
+#     skill)
+#       SKILL="$1"; shift
+#       SUBCMD="$*"
+#       curl -sS -X POST "https://faheem.aissam.dev/api/skill" \
+#         -H "Authorization: Bearer $OPENCLAW_GATEWAY_TOKEN" \
+#         -H "Content-Type: application/json" \
+#         -d "{\"skill\":\"$SKILL\",\"command\":\"$SUBCMD\"}"
+#       ;;
+#     *) echo "unknown command: $COMMAND" >&2; exit 1 ;;
+#   esac
+#
+# Logging: every cron run writes stdout/stderr to ~/.faheem/logs/cron.log
+# and rotates monthly.
